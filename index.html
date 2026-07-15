@@ -1,0 +1,602 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>AR Catch: ตามจับเพื่อนตัวจิ๋ว</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- MediaPipe Hands -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #fdf2f8; font-family: 'Kanit', sans-serif; }
+        #videoElement { display: none; }
+        /* นำ transform: scaleX(-1) ออกเพื่อให้กล้องไม่กลับด้าน */
+        #gameCanvas { position: absolute; top: 0; left: 0; width: 100vw; height: 100vh; object-fit: cover; }
+        .ui-layer { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; }
+        .glass-panel { background: rgba(255, 255, 255, 0.7); backdrop-filter: blur(10px); border-radius: 20px; box-shadow: 0 8px 32px rgba(0,0,0,0.1); border: 1px solid rgba(255,255,255,0.5); }
+        .btn-start { pointer-events: auto; transition: transform 0.2s; }
+        .btn-start:active { transform: scale(0.95); }
+        @import url('https://fonts.googleapis.com/css2?family=Kanit:wght@400;600&display=swap');
+    </style>
+</head>
+<body>
+
+    <!-- Video & Canvas for AR -->
+    <!-- เพิ่ม muted เพื่อให้กล้องสามารถเปิดอัตโนมัติได้ -->
+    <video id="videoElement" autoplay playsinline muted></video>
+    <canvas id="gameCanvas"></canvas>
+
+    <!-- UI Layer -->
+    <div class="ui-layer flex flex-col justify-between p-4" id="uiContainer">
+        
+        <!-- Header: Score & Time -->
+        <div class="flex justify-between items-start" id="hud" style="display: none;">
+            <div class="glass-panel px-4 py-2 text-pink-600 font-bold text-xl flex items-center gap-2">
+                <span>⭐</span> <span id="scoreDisplay">0</span>
+                <span class="text-sm ml-2 text-pink-400" id="comboDisplay"></span>
+            </div>
+            <div class="glass-panel px-4 py-2 text-blue-600 font-bold text-xl flex items-center gap-2">
+                <span>⏱️</span> <span id="timeDisplay">60</span>
+            </div>
+        </div>
+
+        <!-- Main Menu / Start Screen -->
+        <div class="absolute inset-0 flex items-center justify-center pointer-events-auto" id="startScreen">
+            <div class="glass-panel p-8 flex flex-col items-center text-center max-w-sm mx-4">
+                <div class="text-6xl mb-4">🐾</div>
+                <h1 class="text-3xl font-bold text-gray-800 mb-2">AR Catch!</h1>
+                <p class="text-gray-600 mb-6 text-sm">ใช้กล้องจับภาพมือของคุณ แล้ว "ทาบมือ" เพื่อจับตัวละครน่ารักๆ ที่ลอยอยู่!</p>
+                
+                <!-- เลือกระบบด่าน -->
+                <div class="mb-6 w-full">
+                    <p class="text-sm text-gray-700 mb-2 font-bold">📍 เลือกด่าน (ธีมพื้นหลัง):</p>
+                    <div class="flex gap-2 justify-center">
+                        <button id="btn-bedroom" class="stage-btn bg-purple-100 border-2 border-purple-400 text-purple-700 px-3 py-1 rounded-full shadow-sm text-sm font-semibold transition-all" onclick="selectStage('bedroom')">🌙 ห้องนอน</button>
+                        <button id="btn-garden" class="stage-btn bg-green-100 border-2 border-transparent text-green-700 px-3 py-1 rounded-full shadow-sm text-sm font-semibold transition-all" onclick="selectStage('garden')">🌸 สวน</button>
+                        <button id="btn-sky" class="stage-btn bg-blue-100 border-2 border-transparent text-blue-700 px-3 py-1 rounded-full shadow-sm text-sm font-semibold transition-all" onclick="selectStage('sky')">☁️ ท้องฟ้า</button>
+                    </div>
+                </div>
+
+                <div id="loadingStatus" class="text-pink-500 font-semibold mb-4 animate-pulse">กำลังโหลด AI...</div>
+                
+                <button id="startBtn" class="btn-start bg-pink-500 text-white font-bold py-3 px-8 rounded-full shadow-lg text-xl hidden">
+                    เริ่มเล่นเกม
+                </button>
+
+                <!-- ระบบ Leaderboard -->
+                <div id="leaderboardPanel" class="mt-6 w-full hidden">
+                    <h2 class="text-lg font-bold text-gray-800 mb-2">🏆 กระดานผู้นำ (Top 5)</h2>
+                    <ul id="leaderboardList" class="text-sm text-gray-700 bg-white/50 rounded-lg p-2 max-h-32 overflow-y-auto">
+                        <li class="animate-pulse">กำลังโหลดข้อมูล...</li>
+                    </ul>
+                </div>
+            </div>
+        </div>
+
+        <!-- Game Over Screen -->
+        <div class="absolute inset-0 flex items-center justify-center pointer-events-auto" id="gameOverScreen" style="display: none;">
+            <div class="glass-panel p-8 flex flex-col items-center text-center max-w-sm mx-4">
+                <div class="text-6xl mb-4">🎉</div>
+                <h1 class="text-3xl font-bold text-gray-800 mb-2">หมดเวลา!</h1>
+                <p class="text-gray-600 mb-2">คะแนนที่คุณทำได้</p>
+                <div class="text-5xl font-bold text-pink-500 mb-6" id="finalScore">0</div>
+                <button id="restartBtn" class="btn-start bg-blue-500 text-white font-bold py-3 px-8 rounded-full shadow-lg text-xl">
+                    เล่นอีกครั้ง
+                </button>
+            </div>
+        </div>
+
+    </div>
+
+    <!-- Audio Effects (Synthesized for web) -->
+    <script>
+        // Audio Context setup for cute sounds
+        const AudioContext = window.AudioContext || window.webkitAudioContext;
+        const audioCtx = new AudioContext();
+
+        // เพลงประกอบฉาก (BGM) แบบ 8-bit Arpeggio น่ารักๆ
+        const melody = [
+            392.00, 523.25, 659.25, 783.99, // G4, C5, E5, G5
+            659.25, 523.25, 392.00, 0,      // E5, C5, G4, พัก
+            440.00, 587.33, 698.46, 880.00, // A4, D5, F5, A5
+            698.46, 587.33, 440.00, 0       // F5, D5, A4, พัก
+        ];
+        let bgmInterval;
+        let currentNote = 0;
+
+        function playBGM() {
+            if (audioCtx.state === 'suspended') audioCtx.resume();
+            stopBGM(); // เคลียร์ของเก่าก่อนเริ่มใหม่
+            
+            bgmInterval = setInterval(() => {
+                const freq = melody[currentNote];
+                if (freq > 0) {
+                    const osc = audioCtx.createOscillator();
+                    const gainNode = audioCtx.createGain();
+                    
+                    osc.type = 'sine'; // ใช้เสียงนุ่มๆ คล้ายเครื่องดนตรีของเล่น
+                    osc.frequency.value = freq;
+                    
+                    osc.connect(gainNode);
+                    gainNode.connect(audioCtx.destination);
+                    
+                    // ตั้งระดับเสียง BGM ให้เบากว่าเสียง Effect
+                    gainNode.gain.setValueAtTime(0.04, audioCtx.currentTime);
+                    gainNode.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.2);
+                    
+                    osc.start(audioCtx.currentTime);
+                    osc.stop(audioCtx.currentTime + 0.2);
+                }
+                currentNote = (currentNote + 1) % melody.length;
+            }, 200); // ความเร็วของเพลง (200ms ต่อโน้ต)
+        }
+
+        function stopBGM() {
+            if (bgmInterval) clearInterval(bgmInterval);
+            currentNote = 0;
+        }
+
+        function playSound(type) {
+            if (audioCtx.state === 'suspended') audioCtx.resume();
+            const osc = audioCtx.createOscillator();
+            const gainNode = audioCtx.createGain();
+            osc.connect(gainNode);
+            gainNode.connect(audioCtx.destination);
+
+            if (type === 'catch') {
+                osc.type = 'sine';
+                osc.frequency.setValueAtTime(800, audioCtx.currentTime);
+                osc.frequency.exponentialRampToValueAtTime(1200, audioCtx.currentTime + 0.1);
+                gainNode.gain.setValueAtTime(0.3, audioCtx.currentTime);
+                gainNode.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.1);
+                osc.start();
+                osc.stop(audioCtx.currentTime + 0.1);
+            } else if (type === 'combo') {
+                osc.type = 'triangle';
+                osc.frequency.setValueAtTime(600, audioCtx.currentTime);
+                osc.frequency.setValueAtTime(900, audioCtx.currentTime + 0.1);
+                gainNode.gain.setValueAtTime(0.3, audioCtx.currentTime);
+                gainNode.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.3);
+                osc.start();
+                osc.stop(audioCtx.currentTime + 0.3);
+            }
+        }
+    </script>
+
+    <!-- Game Logic & MediaPipe -->
+    <script>
+        // --- ระบบด่าน (Stages) ---
+        const stages = {
+            bedroom: { overlay: 'rgba(120, 80, 200, 0.25)', symbols: ['🌙', '⭐', '☁️', '💤'] },
+            garden:  { overlay: 'rgba(100, 200, 100, 0.25)', symbols: ['🌸', '🍃', '🦋', '🌷'] },
+            sky:     { overlay: 'rgba(135, 206, 235, 0.25)', symbols: ['☁️', '☀️', '🕊️', '✈️'] }
+        };
+        let selectedStage = 'bedroom';
+        let stageDecorations = [];
+
+        function initStageDecorations() {
+            stageDecorations = [];
+            const stage = stages[selectedStage];
+            for(let i=0; i<15; i++) {
+                stageDecorations.push({
+                    x: Math.random() * window.innerWidth,
+                    y: Math.random() * window.innerHeight,
+                    symbol: stage.symbols[Math.floor(Math.random() * stage.symbols.length)],
+                    size: 20 + Math.random() * 25,
+                    floatSpeed: 0.3 + Math.random() * 0.7,
+                    offset: Math.random() * Math.PI * 2
+                });
+            }
+        }
+
+        function selectStage(stageKey) {
+            selectedStage = stageKey;
+            initStageDecorations();
+            
+            // อัปเดต UI ปุ่มด่าน
+            document.querySelectorAll('.stage-btn').forEach(btn => {
+                btn.classList.remove('border-purple-400', 'border-green-400', 'border-blue-400');
+                btn.classList.add('border-transparent');
+            });
+            
+            const activeBtn = document.getElementById('btn-' + stageKey);
+            activeBtn.classList.remove('border-transparent');
+            if(stageKey === 'bedroom') activeBtn.classList.add('border-purple-400');
+            if(stageKey === 'garden') activeBtn.classList.add('border-green-400');
+            if(stageKey === 'sky') activeBtn.classList.add('border-blue-400');
+        }
+
+        const videoElement = document.getElementById('videoElement');
+        const canvasElement = document.getElementById('gameCanvas');
+        const canvasCtx = canvasElement.getContext('2d');
+        
+        // UI Elements
+        const startScreen = document.getElementById('startScreen');
+        const gameOverScreen = document.getElementById('gameOverScreen');
+        const hud = document.getElementById('hud');
+        const startBtn = document.getElementById('startBtn');
+        const restartBtn = document.getElementById('restartBtn');
+        const loadingStatus = document.getElementById('loadingStatus');
+        
+        // Game State
+        let isPlaying = false;
+        let score = 0;
+        let timeLeft = 60;
+        let combo = 0;
+        let comboTimer = 0;
+        let gameInterval, spawnerInterval;
+        let characters = [];
+        let particles = [];
+        let handPosition = null;
+
+        // --- Google Apps Script (Google Sheets) Setup ---
+        // TODO: นำ Web App URL ที่ได้จากการ Deploy Apps Script มาใส่ตรงนี้
+        const SCRIPT_URL = 'YOUR_WEB_APP_URL_HERE';
+        let currentUser = { uid: "Player_" + Math.floor(Math.random() * 10000) }; // สร้าง ID จำลองให้ผู้เล่น
+
+        // โหลดข้อมูลตอนเริ่มเกม
+        window.addEventListener('DOMContentLoaded', () => {
+            loadLeaderboard();
+        });
+
+        // ฟังก์ชันดึงข้อมูลกระดานผู้นำจาก Google Sheets
+        async function loadLeaderboard() {
+            if (SCRIPT_URL === 'YOUR_WEB_APP_URL_HERE') return;
+
+            const listEl = document.getElementById('leaderboardList');
+            try {
+                const response = await fetch(SCRIPT_URL);
+                const topScores = await response.json();
+                
+                listEl.innerHTML = '';
+                
+                if (topScores.length === 0) {
+                    listEl.innerHTML = '<li>ยังไม่มีคะแนน เป็นคนแรกเลย!</li>';
+                } else {
+                    topScores.forEach((s, idx) => {
+                        listEl.innerHTML += `
+                            <li class="flex justify-between py-1 border-b border-pink-100 last:border-0">
+                                <span>#${idx + 1} ผู้เล่น (${s.userId.substring(0,6)})</span>
+                                <span class="font-bold text-pink-600">${s.score}</span>
+                            </li>`;
+                    });
+                }
+                document.getElementById('leaderboardPanel').classList.remove('hidden');
+            } catch (error) {
+                console.error("Error fetching leaderboard", error);
+                listEl.innerHTML = '<li class="text-red-500">ไม่สามารถโหลดข้อมูลได้</li>';
+            }
+        }
+
+        // ฟังก์ชันบันทึกคะแนนไปที่ Google Sheets
+        async function saveScore(finalScore) {
+            if (finalScore === 0 || SCRIPT_URL === 'YOUR_WEB_APP_URL_HERE') return;
+            try {
+                const listEl = document.getElementById('leaderboardList');
+                listEl.innerHTML = '<li class="animate-pulse">กำลังบันทึกคะแนน...</li>';
+
+                await fetch(SCRIPT_URL, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'text/plain;charset=utf-8', 
+                    },
+                    body: JSON.stringify({
+                        userId: currentUser.uid,
+                        score: finalScore
+                    })
+                });
+
+                loadLeaderboard();
+            } catch (e) {
+                console.error("Error saving score", e);
+            }
+        }
+
+        // Character Configs
+        const charTypes = [
+            { color: '#ffffff', name: 'White', points: 100, speed: 2, size: 30, chance: 0.4 },
+            { color: '#ffb3ba', name: 'Pink', points: 150, speed: 3, size: 25, chance: 0.3 },
+            { color: '#bae1ff', name: 'Blue', points: 200, speed: 4, size: 20, chance: 0.2 },
+            { color: '#ffffba', name: 'Yellow', points: 300, speed: 6, size: 15, chance: 0.1 }
+        ];
+
+        // Resize Canvas
+        function resizeCanvas() {
+            canvasElement.width = window.innerWidth;
+            canvasElement.height = window.innerHeight;
+        }
+        window.addEventListener('resize', () => {
+            resizeCanvas();
+            initStageDecorations(); // รีเซ็ตพิกัดของตกแต่งด่านเมื่อเปลี่ยนขนาดจอ
+        });
+        resizeCanvas();
+        initStageDecorations(); // เรียกสร้างพื้นหลังครั้งแรก
+
+        // --- MediaPipe Setup ---
+        const hands = new Hands({locateFile: (file) => {
+            return `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`;
+        }});
+        
+        hands.setOptions({
+            maxNumHands: 1,
+            modelComplexity: 1,
+            minDetectionConfidence: 0.7,
+            minTrackingConfidence: 0.7
+        });
+
+        hands.onResults(onResults);
+
+        const camera = new Camera(videoElement, {
+            onFrame: async () => { await hands.send({image: videoElement}); },
+            width: 640, height: 480,
+            facingMode: 'user' // ใช้กล้องหน้าตามที่ขอ
+        });
+
+        // Initialize Camera
+        camera.start().then(() => {
+            loadingStatus.style.display = 'none';
+            startBtn.classList.remove('hidden');
+            // เริ่มลูปเกมตั้งแต่ตอนนี้เพื่อวาดภาพจากกล้อง
+            requestAnimationFrame(gameLoop);
+        }).catch(err => {
+            loadingStatus.textContent = "ไม่สามารถเข้าถึงกล้องได้";
+            console.error(err);
+        });
+
+        // --- Game Functions ---
+        function startGame() {
+            if (audioCtx.state === 'suspended') audioCtx.resume();
+            playBGM(); // เริ่มเล่นเพลงประกอบ BGM
+
+            startScreen.style.display = 'none';
+            gameOverScreen.style.display = 'none';
+            hud.style.display = 'flex';
+            
+            score = 0;
+            timeLeft = 60;
+            combo = 0;
+            characters = [];
+            particles = [];
+            isPlaying = true;
+            updateUI();
+
+            gameInterval = setInterval(() => {
+                timeLeft--;
+                if(comboTimer > 0) comboTimer--;
+                else combo = 0;
+                updateUI();
+                if (timeLeft <= 0) endGame();
+            }, 1000);
+
+            spawnerInterval = setInterval(spawnCharacter, 800);
+        }
+
+        function endGame() {
+            isPlaying = false;
+            stopBGM(); // หยุดเพลงเมื่อหมดเวลา
+
+            clearInterval(gameInterval);
+            clearInterval(spawnerInterval);
+            hud.style.display = 'none';
+            gameOverScreen.style.display = 'flex';
+            document.getElementById('finalScore').innerText = score;
+            
+            saveScore(score);
+        }
+
+        startBtn.addEventListener('click', startGame);
+        restartBtn.addEventListener('click', startGame);
+
+        function updateUI() {
+            document.getElementById('scoreDisplay').innerText = score;
+            document.getElementById('timeDisplay').innerText = timeLeft;
+            document.getElementById('comboDisplay').innerText = combo > 1 ? `x${combo} COMBO!` : '';
+        }
+
+        function spawnCharacter() {
+            if(!isPlaying || characters.length > 5) return;
+            
+            const rand = Math.random();
+            let type = charTypes[0];
+            let cumulative = 0;
+            for(let t of charTypes) {
+                cumulative += t.chance;
+                if(rand <= cumulative) { type = t; break; }
+            }
+
+            characters.push({
+                x: Math.random() * (canvasElement.width - 100) + 50,
+                y: canvasElement.height + 50,
+                vx: (Math.random() - 0.5) * 2,
+                vy: -type.speed - Math.random() * 2,
+                ...type,
+                wiggle: Math.random() * Math.PI * 2
+            });
+        }
+
+        function createParticles(x, y, color) {
+            for(let i=0; i<10; i++) {
+                particles.push({
+                    x: x, y: y,
+                    vx: (Math.random() - 0.5) * 10,
+                    vy: (Math.random() - 0.5) * 10,
+                    life: 1.0,
+                    color: color
+                });
+            }
+        }
+
+        function drawKawaiiCharacter(ctx, x, y, size, color) {
+            ctx.save();
+            ctx.translate(x, y);
+            
+            // Shadow
+            ctx.beginPath();
+            ctx.arc(0, size*0.8, size*0.8, 0, Math.PI*2);
+            ctx.fillStyle = 'rgba(0,0,0,0.1)';
+            ctx.fill();
+
+            // Body
+            ctx.beginPath();
+            ctx.arc(0, 0, size, 0, Math.PI*2);
+            ctx.fillStyle = color;
+            ctx.fill();
+            ctx.lineWidth = 2;
+            ctx.strokeStyle = '#333';
+            ctx.stroke();
+
+            // Ears (simple)
+            ctx.beginPath(); ctx.arc(-size*0.6, -size*0.7, size*0.4, 0, Math.PI*2); ctx.fillStyle = color; ctx.fill(); ctx.stroke();
+            ctx.beginPath(); ctx.arc(size*0.6, -size*0.7, size*0.4, 0, Math.PI*2); ctx.fillStyle = color; ctx.fill(); ctx.stroke();
+
+            // Eyes
+            ctx.fillStyle = '#333';
+            ctx.beginPath(); ctx.arc(-size*0.3, -size*0.1, size*0.15, 0, Math.PI*2); ctx.fill();
+            ctx.beginPath(); ctx.arc(size*0.3, -size*0.1, size*0.15, 0, Math.PI*2); ctx.fill();
+            
+            // Eye Highlights
+            ctx.fillStyle = 'white';
+            ctx.beginPath(); ctx.arc(-size*0.35, -size*0.15, size*0.05, 0, Math.PI*2); ctx.fill();
+            ctx.beginPath(); ctx.arc(size*0.25, -size*0.15, size*0.05, 0, Math.PI*2); ctx.fill();
+
+            // Blush
+            ctx.fillStyle = 'rgba(255, 100, 150, 0.4)';
+            ctx.beginPath(); ctx.arc(-size*0.5, size*0.1, size*0.2, 0, Math.PI*2); ctx.fill();
+            ctx.beginPath(); ctx.arc(size*0.5, size*0.1, size*0.2, 0, Math.PI*2); ctx.fill();
+
+            // Mouth
+            ctx.beginPath();
+            ctx.arc(0, size*0.1, size*0.1, 0, Math.PI, false);
+            ctx.stroke();
+
+            ctx.restore();
+        }
+
+        let latestCameraImage = null;
+
+        // --- Process MediaPipe Results ---
+        function onResults(results) {
+            latestCameraImage = results.image; // เก็บภาพจากกล้องไว้ให้ gameLoop วาด
+            
+            handPosition = null;
+
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                const landmarks = results.multiHandLandmarks[0];
+                
+                // Get Palm Center (approx landmark 9) - ใช้ค่า x ตรงๆ ไม่กลับด้าน
+                const palmX = landmarks[9].x * canvasElement.width;
+                const palmY = landmarks[9].y * canvasElement.height;
+                handPosition = { x: palmX, y: palmY, radius: 40 };
+            }
+        }
+
+        // --- Main Game Loop ---
+        function gameLoop() {
+            // ล้างหน้าจอทุกเฟรม
+            canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height);
+
+            // 1. วาดภาพจากกล้อง (พื้นหลังสด ไม่กลับด้าน)
+            if (latestCameraImage) {
+                canvasCtx.save();
+                canvasCtx.drawImage(latestCameraImage, 0, 0, canvasElement.width, canvasElement.height);
+                canvasCtx.restore();
+            }
+
+            // 2. วาดธีมของด่าน (สีเคลือบจอและสัญลักษณ์ลอยไปมา)
+            const stage = stages[selectedStage];
+            canvasCtx.fillStyle = stage.overlay;
+            canvasCtx.fillRect(0, 0, canvasElement.width, canvasElement.height);
+
+            stageDecorations.forEach(dec => {
+                dec.y -= dec.floatSpeed;
+                if (dec.y < -50) dec.y = canvasElement.height + 50;
+                canvasCtx.font = `${dec.size}px Arial`;
+                // ให้ลอยส่ายไปมาเล็กน้อย
+                canvasCtx.fillText(dec.symbol, dec.x + Math.sin(Date.now() * 0.001 + dec.offset) * 10, dec.y);
+            });
+
+            if (!isPlaying) {
+                // ถ้ายังไม่เริ่มเกม ให้วาดแค่ดาวตามมือเพื่อพรีวิว
+                if (handPosition) {
+                    canvasCtx.font = "40px Arial";
+                    canvasCtx.textAlign = "center";
+                    canvasCtx.textBaseline = "middle";
+                    canvasCtx.fillText("✨", handPosition.x, handPosition.y);
+                }
+                requestAnimationFrame(gameLoop);
+                return;
+            }
+            
+            // Note: We overlay game objects here
+
+            // Update & Draw Characters
+            for (let i = characters.length - 1; i >= 0; i--) {
+                let char = characters[i];
+                char.x += char.vx + Math.sin(char.wiggle) * 2;
+                char.y += char.vy;
+                char.wiggle += 0.1;
+
+                drawKawaiiCharacter(canvasCtx, char.x, char.y, char.size, char.color);
+
+                // Collision Detection with Hand
+                if (handPosition) {
+                    const dx = char.x - handPosition.x;
+                    const dy = char.y - handPosition.y;
+                    const dist = Math.sqrt(dx*dx + dy*dy);
+
+                    if (dist < char.size + handPosition.radius) {
+                        // Caught!
+                        score += char.points;
+                        combo++;
+                        comboTimer = 3; // 3 seconds to keep combo
+                        if(combo > 1) score += (combo * 10); // Bonus
+                        
+                        playSound(combo > 2 ? 'combo' : 'catch');
+                        if (navigator.vibrate) navigator.vibrate(50); // Haptic
+
+                        createParticles(char.x, char.y, char.color);
+                        characters.splice(i, 1);
+                        updateUI();
+                        continue;
+                    }
+                }
+
+                // Remove if off screen
+                if (char.y < -50 || char.x < -50 || char.x > canvasElement.width + 50) {
+                    characters.splice(i, 1);
+                    combo = 0; // Break combo if missed
+                    updateUI();
+                }
+            }
+
+            // Update & Draw Particles
+            for (let i = particles.length - 1; i >= 0; i--) {
+                let p = particles[i];
+                p.x += p.vx;
+                p.y += p.vy;
+                p.life -= 0.05;
+                
+                canvasCtx.globalAlpha = p.life;
+                canvasCtx.beginPath();
+                canvasCtx.arc(p.x, p.y, 5, 0, Math.PI*2);
+                canvasCtx.fillStyle = p.color;
+                canvasCtx.fill();
+                canvasCtx.globalAlpha = 1.0;
+
+                if (p.life <= 0) particles.splice(i, 1);
+            }
+
+            // วาดดาว ✨ ทับบนสุด (มือผู้เล่น) เพื่อให้เด่นชัดตอนเล่น
+            if (handPosition) {
+                canvasCtx.font = "40px Arial";
+                canvasCtx.textAlign = "center";
+                canvasCtx.textBaseline = "middle";
+                canvasCtx.fillText("✨", handPosition.x, handPosition.y);
+            }
+
+            requestAnimationFrame(gameLoop);
+        }
+    </script>
+</body>
+</html>
